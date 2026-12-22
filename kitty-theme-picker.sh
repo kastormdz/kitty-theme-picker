@@ -20,7 +20,8 @@ ensure_tmp() {
   trap '[[ -n "${TMP:-}" ]] && rm -rf "$TMP"' EXIT
 }
 
-KEY_RE='^(foreground|background|selection_foreground|selection_background|cursor|cursor_text_color|url_color|color[0-9]{1,2})[ \t]'
+COLOR_KEYS='foreground|background|selection_foreground|selection_background|cursor|cursor_text_color|cursor_trail_color|url_color|visual_bell_color|active_border_color|inactive_border_color|bell_border_color|window_title_bar_active_foreground|window_title_bar_active_background|window_title_bar_inactive_foreground|window_title_bar_inactive_background|active_tab_foreground|active_tab_background|inactive_tab_foreground|inactive_tab_background|tab_bar_background|tab_bar_margin_color|scrollbar_handle_color|scrollbar_track_color|mark[123]_(foreground|background)|wayland_titlebar_color|macos_titlebar_color|color(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+KEY_RE="^[[:space:]]*(${COLOR_KEYS})[[:space:]]"
 
 # Socket de control remoto de kitty. Se busca primero en el runtime dir del
 # usuario (0700 y per-user: no depende del umask ni de un /tmp compartido) y
@@ -106,35 +107,42 @@ find_socket() {
 }
 
 kc() {
-  local sock
-  sock="$(find_socket)" || return 1
+  local sock="${KITTY_PICKER_SOCK:-}"
+  sock="${sock#unix:}"
+  if [[ -z "$sock" || ! -S "$sock" ]]; then
+    sock="$(find_socket)" || return 1
+  fi
   kitty @ --to "unix:${sock}" "$@"
 }
 
 resolve_theme() {
-  local n="$1"
-  case "$n" in
-    /*) printf '%s\n' "$n" ;;
-    *)  printf '%s/%s.conf\n' "$THEMES_DIR" "$n" ;;
+  local _n="$1" _var="${2:-}" _f
+  case "$_n" in
+    /*) _f="$_n" ;;
+    *)  _f="${THEMES_DIR}/${_n}.conf" ;;
   esac
+  if [[ -n "$_var" ]]; then
+    printf -v "$_var" '%s' "$_f"
+  else
+    printf '%s\n' "$_f"
+  fi
 }
 
-theme_pairs() {
+load_theme_pairs() {
   local line k v
+  THEME_PAIRS=()
   while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
     [[ -z "$line" || "$line" == \#* ]] && continue
+    [[ "$line" =~ $KEY_RE ]] || continue
     k="${line%%[[:space:]]*}"
-    case "$k" in
-      foreground|background|selection_foreground|selection_background|cursor|cursor_text_color|url_color) ;;
-      color*) [[ "$k" =~ ^color([0-9]|[1-9][0-9])$ ]] || continue ;;
-      *) continue ;;
-    esac
     v="${line#"$k"}"
     v="${v#"${v%%[![:space:]]*}"}"
     v="${v%%[[:space:]]*}"
     [[ -n "$v" ]] || continue
-    printf '%s=%s\n' "$k" "$v"
+    THEME_PAIRS+=("$k=$v")
   done < "${1:-/dev/stdin}"
+  ((${#THEME_PAIRS[@]}))
 }
 
 take_snapshot() {
@@ -154,36 +162,42 @@ take_snapshot() {
 
 restore_original() {
   [[ -s "$TMP/orig.txt" ]] || return 0
-  local pairs=()
-  mapfile -t pairs < <(theme_pairs "$TMP/orig.txt")
-  ((${#pairs[@]})) || return 0
-  kc set-colors -a "${pairs[@]}" 2>/dev/null
+  load_theme_pairs "$TMP/orig.txt" || return 0
+  kc set-colors -a "${THEME_PAIRS[@]}" 2>/dev/null
 }
 
 unmark() {
-  local s="$1" pre resto sec
-  while [[ "$s" == *$'\e'[* ]]; do
-    pre="${s%%$'\e'[*}"
-    resto="${s#*$'\e'[}"
-    sec="${resto%%m*}"
-    [[ "$sec" == "$resto" ]] && break
-    s="${pre}${resto#"$sec"m}"
+  local _s="$1" _pre _resto _sec _var="${2:-}"
+  while [[ "$_s" == *$'\e'[* ]]; do
+    _pre="${_s%%$'\e'[*}"
+    _resto="${_s#*$'\e'[}"
+    _sec="${_resto%%m*}"
+    [[ "$_sec" == "$_resto" ]] && break
+    _s="${_pre}${_resto#"$_sec"m}"
   done
-  case "$s" in
-    '★ '*|'  '*) printf '%s\n' "${s:2}" ;;
-    *)         printf '%s\n' "$s" ;;
+  case "$_s" in
+    '★ '*) _s="${_s#★ }" ;;
+    '  '*) _s="${_s#  }" ;;
   esac
+  if [[ -n "$_var" ]]; then
+    printf -v "$_var" '%s' "$_s"
+  else
+    printf '%s\n' "$_s"
+  fi
+}
+
+apply_theme_file() {
+  local f="$1"
+  load_theme_pairs "$f" || return 1
+  kc set-colors -a "${THEME_PAIRS[@]}" 2>/dev/null
 }
 
 do_apply() {
   local n f
-  n="$(unmark "$1")"
-  f="$(resolve_theme "$n")"
+  unmark "$1" n
+  resolve_theme "$n" f
   [[ -f "$f" ]] || return 1
-  local pairs=()
-  mapfile -t pairs < <(theme_pairs "$f")
-  ((${#pairs[@]})) || return 1
-  kc set-colors -a "${pairs[@]}" 2>/dev/null
+  apply_theme_file "$f"
 }
 
 # Aplica sobre los colores "configured" de kitty, que son los que heredan las
@@ -191,32 +205,33 @@ do_apply() {
 # que cancelar no requiera restaurar un estado que no se puede leer de vuelta.
 apply_configured() {
   [[ -s "$STORED" ]] || return 0
-  local pairs=()
-  mapfile -t pairs < <(theme_pairs "$STORED")
-  ((${#pairs[@]})) || return 0
-  kc set-colors -a --configured "${pairs[@]}" 2>/dev/null && return 0
-  kc set-colors -a "${pairs[@]}" 2>/dev/null
+  load_theme_pairs "$STORED" || return 0
+  kc set-colors -a --configured "${THEME_PAIRS[@]}" 2>/dev/null && return 0
+  kc set-colors -a "${THEME_PAIRS[@]}" 2>/dev/null
 }
 
 do_preview() {
   local n f
-  n="$(unmark "$1")"
-  f="$(resolve_theme "$n")"
+  unmark "$1" n
+  resolve_theme "$n" f
   [[ -f "$f" ]] || return 0
+  # fzf ejecuta el preview de forma asincrona y mata el grupo de procesos al
+  # cambiar de foco. Aplicar aca evita el execute-silent sincrono del bind
+  # focus, que bloqueaba la UI mientras kitty @ respondia.
+  apply_theme_file "$f" || true
   local name="${f##*/}"
   name="${name%.conf}"
   local host_tag="${KITTY_PICKER_HOST:-${USER:-$(id -un)}@$(hostname -s 2>/dev/null || echo localhost)}"
   local ver="${KITTY_PICKER_VER:-$(kitty --version 2>/dev/null)}"
   ver="${ver% created*}"
 
-  local bg="" fg="" line k v
-  while IFS= read -r line; do
-    k="${line%%[[:space:]]*}"
-    case "$k" in
-      background) bg="${line#background}"; bg="${bg#"${bg%%[![:space:]]*}"}"; bg="${bg%%[[:space:]]*}" ;;
-      foreground) fg="${line#foreground}"; fg="${fg#"${fg%%[![:space:]]*}"}"; fg="${fg%%[[:space:]]*}" ;;
+  local bg="" fg="" pair
+  for pair in "${THEME_PAIRS[@]}"; do
+    case "$pair" in
+      background=*) bg="${pair#background=}" ;;
+      foreground=*) fg="${pair#foreground=}" ;;
     esac
-  done < "$f"
+  done
 
   echo
   printf '  \033[1m%s\033[0m\n' "$name"
@@ -255,40 +270,41 @@ fetch_collection() {
   ensure_tmp
   local url="$1" label="$2" t="$TMP/coll.$$"
   command -v tar >/dev/null 2>&1 || { warn "sin tar, no puedo bajar $label"; return 1; }
-  local dl
+  local -a dl
   if command -v curl >/dev/null 2>&1; then
-    dl=(curl -fsSL "$url" -o)
+    dl=(curl -fsSL "$url" -o "$t/c.tgz")
   elif command -v wget >/dev/null 2>&1; then
-    dl=(wget -qO)
+    dl=(wget -qO "$t/c.tgz" "$url")
   else
     warn "sin curl ni wget, no puedo bajar $label"
     return 1
   fi
   mkdir -p "$t"
   printf 'bajando coleccion %s...\n' "$label" >&2
-  "${dl[@]}" "$t/c.tgz" || { warn "fallo la descarga de $label"; rm -rf "$t"; return 1; }
+  "${dl[@]}" || { warn "fallo la descarga de $label"; rm -rf "$t"; return 1; }
   tar --no-same-owner --no-same-permissions -xzf "$t/c.tgz" -C "$t" 2>/dev/null \
     || { warn "no pude extraer $label"; rm -rf "$t"; return 1; }
-  find "$t" -type f -path '*/themes/*.conf' -print0 2>/dev/null |
-    while IFS= read -r -d "" f; do
-      rel="${f#"$t"/}"
-      case "$rel" in
-        */../*) continue ;;
-        *) cp -n "$f" "$THEMES_DIR/" 2>/dev/null || true ;;
-      esac
-    done
+  local -a files=()
+  local f
+  while IFS= read -r -d '' f; do
+    files+=("$f")
+  done < <(find "$t" -type f -path '*/themes/*.conf' -print0 2>/dev/null)
+  if ((${#files[@]})); then
+    cp -n -- "${files[@]}" "$THEMES_DIR/" 2>/dev/null || true
+  fi
   rm -rf "$t"
 }
 
 ensure_themes() {
   mkdir -p "$THEMES_DIR"
-  local have
+  local have failed=0
   have="$(theme_count)"
   (( have >= TOTAL_MIN_THEMES )) && return 0
   warn "hay $have temas (umbral $TOTAL_MIN_THEMES) — completando coleccion"
-  fetch_collection "$DEXPOTA_URL" "dexpota/kitty-themes"
-  fetch_collection "$KITTY_THEMES_URL" "kovidgoyal/kitty-themes (oficial)"
+  fetch_collection "$DEXPOTA_URL" "dexpota/kitty-themes" || failed=1
+  fetch_collection "$KITTY_THEMES_URL" "kovidgoyal/kitty-themes (oficial)" || failed=1
   printf '%s temas disponibles\n' "$(theme_count)" >&2
+  (( failed == 0 )) || warn "no pude descargar todas las colecciones"
 }
 
 build_list() {
@@ -319,7 +335,7 @@ detect_active() {
   [[ -f "$STORED" ]] || return 0
   local crc sz hit
   read -r crc sz _ < <(cksum "$STORED" 2>/dev/null) || return 0
-  hit="$(cksum "$THEMES_DIR"/*.conf 2>/dev/null | awk -v c="$crc" -v s="$sz" '$1==c && $2==s {print substr($0, index($0,$3)); exit}')" || return 0
+  hit="$(cksum "$THEMES_DIR"/*.conf 2>/dev/null | awk -v c="$crc" -v s="$sz" '$1==c && $2==s { sub(/^[^ \t]+[ \t]+[^ \t]+[ \t]+/, ""); print; exit }')" || return 0
   [[ -n "$hit" ]] || return 0
   local n="${hit##*/}"
   printf '%s\n' "${n%.conf}"
@@ -337,7 +353,8 @@ do_install() {
   else
     command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 \
       || die "necesito curl o wget para descargarme"
-    dl_tmp="$(mktemp)"
+    dl_tmp="$(mktemp)" || die "no pude crear archivo temporal"
+    trap 'rm -f "${dl_tmp:-}"' EXIT
     if command -v curl >/dev/null 2>&1; then
       curl -fsSL "$SELF_URL" -o "$dl_tmp" \
         || die "fallo al descargar desde $SELF_URL"
@@ -357,13 +374,20 @@ do_install() {
     printf 'script: ya instalado por enlace simbolico (%s -> %s)\n' "$dst" "$(readlink -- "$dst")"
   elif [[ "$self" == "$dst" ]]; then
     printf 'script: ya vive en %s\n' "$dst"
+  elif [[ -f "$dst" ]] && cmp -s -- "$self" "$dst" 2>/dev/null; then
+    [[ -x "$dst" ]] || chmod 755 "$dst" || die "no pude hacer ejecutable $dst"
+    printf 'script: ya esta al dia en %s\n' "$dst"
   else
-    cp -f -- "$self" "$dst"
-    chmod 755 "$dst"
+    [[ -d "$dst" ]] && die "$dst es un directorio"
+    cp -f -- "$self" "$dst" || die "no pude copiar el script a $dst"
+    chmod 755 "$dst" || die "no pude hacer ejecutable $dst"
     printf 'script: copiado a %s\n' "$dst"
   fi
 
-  [[ -n "${dl_tmp:-}" ]] && rm -f "$dl_tmp"
+  if [[ -n "${dl_tmp:-}" ]]; then
+    rm -f "$dl_tmp"
+    trap - EXIT
+  fi
 
   case ":$PATH:" in
     *":$bin_dir:"*) printf 'path: %s en PATH\n' "$bin_dir" ;;
@@ -380,10 +404,13 @@ do_install() {
   ensure_themes
   printf '%s temas disponibles en %s\n' "$(theme_count)" "$THEMES_DIR"
 
-  local kc_conf="${HOME}/.config/kitty/kitty.conf"
+  local kc_conf="${HOME}/.config/kitty/kitty.conf" sock_dir="${XDG_RUNTIME_DIR:-/tmp}"
   # si kitty.conf es un symlink (stow, dotfiles), escribir el destino y no el link
-  [[ -L "$kc_conf" ]] && kc_conf="$(readlink -f -- "$kc_conf")"
+  if [[ -L "$kc_conf" ]]; then
+    kc_conf="$(readlink -f -- "$kc_conf" 2>/dev/null || realpath -- "$kc_conf" 2>/dev/null || printf '%s\n' "$kc_conf")"
+  fi
   if [[ -f "$kc_conf" ]] && grep -Eq '^[[:space:]]*allow_remote_control[[:space:]]+yes([[:space:]]|$)' "$kc_conf"; then
+    cp -p -- "$kc_conf" "$kc_conf.tmp" 2>/dev/null || true
     if sed 's/^[[:space:]]*allow_remote_control[[:space:]][[:space:]]*yes/allow_remote_control socket-only/' "$kc_conf" > "$kc_conf.tmp" \
       && mv -f "$kc_conf.tmp" "$kc_conf"; then
       printf 'ipc de kitty: endurecido allow_remote_control yes -> socket-only (reinicia kitty)\n'
@@ -397,12 +424,12 @@ do_install() {
      || ! grep -Eq '^[[:space:]]*listen_on[[:space:]]+.*kitty-theme-sync' "$kc_conf"; then
     warn "a kitty.conf le faltan las lineas de IPC para el preview en vivo:"
     printf '  allow_remote_control socket-only\n' >&2
-    printf '  listen_on unix:$XDG_RUNTIME_DIR/kitty-theme-sync\n' >&2
+    printf '  listen_on unix:%s/kitty-theme-sync\n' "$sock_dir" >&2
   else
     printf 'ipc de kitty: OK\n'
     if grep -Eq '^[[:space:]]*listen_on[[:space:]]+unix:/tmp/' "$kc_conf"; then
       warn "el socket de IPC vive en /tmp: con allow_remote_control socket-only, quien pueda conectarlo controla kitty"
-      printf '  sugerido: listen_on unix:$XDG_RUNTIME_DIR/kitty-theme-sync\n' >&2
+      printf '  sugerido: listen_on unix:%s/kitty-theme-sync\n' "$sock_dir" >&2
     fi
   fi
   if [[ -f "$kc_conf" ]] && ! grep -Eq '^[[:space:]]*include[[:space:]]+.*current-theme\.conf' "$kc_conf"; then
@@ -414,15 +441,19 @@ do_install() {
 }
 
 do_refresh() {
-  local before after
+  local before after failed=0
   mkdir -p "$THEMES_DIR"
   before="$(theme_count)"
   printf 'actualizando catalogo de temas...\n'
-  fetch_collection "$DEXPOTA_URL" "dexpota/kitty-themes"
-  fetch_collection "$KITTY_THEMES_URL" "kovidgoyal/kitty-themes (oficial)"
+  fetch_collection "$DEXPOTA_URL" "dexpota/kitty-themes" || failed=1
+  fetch_collection "$KITTY_THEMES_URL" "kovidgoyal/kitty-themes (oficial)" || failed=1
   after="$(theme_count)"
   local delta=$((after - before))
   (( delta >= 0 )) || delta=0
+  if (( failed )); then
+    warn "no pude actualizar todas las colecciones (catalogo: $before -> $after temas)"
+    return 1
+  fi
   printf 'catalogo al dia: %s -> %s temas (%s nuevos)\n' "$before" "$after" "$delta"
 }
 
@@ -437,6 +468,7 @@ main() {
 
   local list="$TMP/list.txt" disp="$TMP/display.txt"
   build_list "$list"
+  [[ -s "$list" ]] || die "no hay temas en $THEMES_DIR"
 
   local pos=0 cur
   cur="$(detect_active)"
@@ -453,29 +485,33 @@ main() {
   export KITTY_PICKER_HOST
   KITTY_PICKER_VER="$(kitty --version 2>/dev/null)"
   export KITTY_PICKER_VER
+  # El preview aplica el tema (ver do_preview). fzf lo ejecuta de forma
+  # asincrona y mata el grupo de procesos al cambiar de foco, asi el cursor no
+  # queda bloqueado esperando la respuesta de kitty @.
   args=(--height=100% --reverse --ansi
         --header='Enter: aplicar y guardar   Esc: cancelar y restaurar    ★ = tema activo'
         --color='hl:#f38ba8,fg+:#11111b,bg+:#f9e2af,hl+:#11111b,info:#89b4fa,marker:#a6e3a1,prompt:#89b4fa,spinner:#89b4fa,pointer:#f38ba8,header:#89b4fa,label:#89b4fa'
         --pointer='▶' --marker='◆'
         --preview "${self_quoted} --preview {}"
-        --preview-window 'right:58%:wrap'
-        --bind "focus:execute-silent(${self_quoted} --apply {})")
+        --preview-window 'right:58%:wrap')
   if [[ "$pos" =~ ^[0-9]+$ ]] && (( pos >= 1 )) && fzf_has_pos; then
     args+=(--sync --bind "start:pos($pos)")
   fi
 
-  local choice status
+  local choice status theme_file
   choice="$(fzf "${args[@]}" < "$disp")"
   status=$?
 
   trap - INT TERM
 
   if [[ "$status" -eq 0 && -n "$choice" ]]; then
-    choice="$(unmark "$choice")"
-    cp -f "$(resolve_theme "$choice")" "$STORED" \
+    unmark "$choice" choice
+    resolve_theme "$choice" theme_file
+    cp -f "$theme_file" "$STORED" \
       || { restore_original; die "no pude guardar el tema en $STORED"; }
-    chmod 600 "$STORED"
-    apply_configured
+    chmod 600 "$STORED" || warn "no pude restringir los permisos de $STORED"
+    apply_theme_file "$theme_file"
+    apply_configured || warn "no pude actualizar los colores configured de kitty"
     printf 'tema aplicado y guardado: %s\n' "$choice"
   else
     restore_original

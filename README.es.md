@@ -18,13 +18,14 @@ También se ocupa de lo suyo: chequea las dependencias al arrancar, baja las col
 
 ## Características
 
-- Vista previa en vivo: cada movimiento del cursor repinta la terminal activa.
+- Vista previa en vivo: cada movimiento del cursor repinta la terminal activa desde el comando de preview de fzf, así el selector no se bloquea mientras Kitty aplica los colores.
+- Fidelidad completa del tema: aplica toda la paleta (`color0`–`color255`) más los colores de barra de pestañas, bordes, marcas y titlebar del archivo del tema, no solo los 16 básicos.
 - Arranca con el cursor sobre el tema que estás usando ahora mismo, detectado por checksum del contenido y no por nombre de archivo.
 - Bootstrap del catálogo: con menos de 400 temas locales se baja `dexpota/kitty-themes` y el oficial `kovidgoyal/kitty-themes`. Los archivos que ya tenés nunca se sobrescriben.
 - Chequeo de dependencias al arranque, con errores que dicen qué binario falta: `bash >= 4`, `fzf` (0.28 o superior recomendado), `kitty`, `awk`, `sort`, `cksum`.
 - Al confirmar también actualiza los colores *configured* de Kitty, los que heredan las ventanas y pestañas nuevas: el tema ya está puesto cuando abrís la siguiente.
 - Cancelar es seguro: toma una instantánea de los colores por IPC antes de empezar y los devuelve con `Esc` o `Ctrl-C`.
-- Caminos calientes sin forks: la lista se arma de una pasada, el tema activo se detecta con un solo `cksum` sobre el catálogo, el socket de IPC queda cacheado y la instantánea solo cubre las claves que el selector puede tocar.
+- Caminos calientes sin forks: la lista se arma de una pasada, el tema activo se detecta con un solo `cksum` sobre el catálogo, el socket de IPC queda cacheado, el preview se aplica de forma asincrónica y la instantánea solo cubre las claves que el selector puede tocar.
 
 ## Requisitos
 

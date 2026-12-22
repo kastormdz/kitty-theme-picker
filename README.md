@@ -18,13 +18,14 @@ It also looks after itself: dependencies are checked at startup, the theme colle
 
 ## Features
 
-- Live preview: every cursor move repaints the active terminal.
+- Live preview: every cursor move repaints the active terminal from fzf's preview command, so the picker stays responsive while Kitty applies the colors.
+- Full theme fidelity: applies the whole palette (`color0`–`color255`) plus tab bar, border, mark, and titlebar colors from the theme file, not just the basic 16.
 - Opens with the cursor on the theme you're using right now, found by content checksum instead of by filename.
 - Catalog bootstrap: with fewer than 400 local themes it pulls `dexpota/kitty-themes` and the official `kovidgoyal/kitty-themes`. Existing files are never overwritten.
 - Startup dependency check with explicit errors: `bash >= 4`, `fzf` (0.28 or newer recommended), `kitty`, `awk`, `sort`, `cksum`.
 - On Enter it also updates Kitty's *configured* colors, the ones new windows and tabs inherit, so the theme is already there when you open the next one.
 - Safe cancel: it snapshots the current colors over IPC before starting and puts them back on `Esc` or `Ctrl-C`.
-- Hot paths kept cheap: the list is built without forks, the active theme is found in a single checksum pass, the IPC socket is cached, and the snapshot only covers the keys the picker changes.
+- Hot paths kept cheap: the list is built without forks, the active theme is found in a single checksum pass, the IPC socket is cached, the preview applies asynchronously, and the snapshot only covers the keys the picker changes.
 
 ## Requirements
 
