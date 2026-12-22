@@ -9,9 +9,16 @@ SELF_URL="https://raw.githubusercontent.com/kastormdz/kitty-theme-picker/main/ki
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 
-TMP="$(mktemp -d 2>/dev/null)"
-[[ -n "$TMP" ]] || die "no pude crear TMP"
-trap '[[ -n "${TMP:-}" ]] && rm -rf "$TMP"' EXIT
+# El directorio temporal se crea solo cuando hace falta: --apply y --preview
+# corren en cada movimiento del cursor y no usan TMP, asi que no pagan el
+# mktemp ni el rm.
+TMP=""
+ensure_tmp() {
+  [[ -n "$TMP" ]] && return 0
+  TMP="$(mktemp -d 2>/dev/null)"
+  [[ -n "$TMP" ]] || die "no pude crear TMP"
+  trap '[[ -n "${TMP:-}" ]] && rm -rf "$TMP"' EXIT
+}
 
 KEY_RE='^(foreground|background|selection_foreground|selection_background|cursor|cursor_text_color|url_color|color[0-9]{1,2})[ \t]'
 
@@ -60,7 +67,8 @@ fzf_has_pos() {
 }
 
 find_sockets() {
-  local seen="|" s d
+  local seen="|" s d i j t
+  local socks=()
   # seen es local de find_sockets: add_sock lo ve por scoping dinamico de bash
   add_sock() {
     [[ -n "$1" && -S "$1" && "$seen" != *"|$1|"* ]] || return 0
@@ -72,16 +80,27 @@ find_sockets() {
   for s in "${KITTY_PICKER_SOCK:-}" "${KITTY_LISTEN_ON:-}"; do add_sock "${s#unix:}"; done
   # el nombre fijo en cada base conocida, en orden de preferencia
   for d in "${SOCK_BASES[@]}"; do add_sock "$d/$SOCK_NAME"; done
-  # instancias con el pid sufijado, la mas nueva primero
+  # instancias con el pid sufijado, la mas nueva primero. Glob de bash y orden
+  # por mtime en bash puro: dos ls -t por movimiento de cursor eran dos forks.
   for d in "${SOCK_BASES[@]}"; do
-    while IFS= read -r s; do add_sock "$s"; done < <(ls -t "$d/$SOCK_NAME"-* 2>/dev/null)
+    socks=()
+    for s in "$d/$SOCK_NAME"-*; do
+      [[ -S "$s" ]] && socks+=("$s")
+    done
+    for ((i = 1; i < ${#socks[@]}; i++)); do
+      for ((j = i; j > 0; j--)); do
+        [[ "${socks[j]}" -nt "${socks[j-1]}" ]] || break
+        t="${socks[j]}"; socks[j]="${socks[j-1]}"; socks[j-1]="$t"
+      done
+    done
+    for s in "${socks[@]}"; do add_sock "$s"; done
   done
   [[ "$seen" != "|" ]]
 }
 
 find_socket() {
   local s
-  s="$(find_sockets | head -n 1)"
+  IFS= read -r s < <(find_sockets) || return 1
   [[ -n "$s" ]] || return 1
   printf '%s\n' "$s"
 }
@@ -101,10 +120,25 @@ resolve_theme() {
 }
 
 theme_pairs() {
-  awk '$0 ~ re { k=$1; gsub(/^[ \t]+|[ \t]+$/, "", k); print k "=" $2 }' re="$KEY_RE" "${1:-/dev/stdin}" 2>/dev/null
+  local line k v
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    k="${line%%[[:space:]]*}"
+    case "$k" in
+      foreground|background|selection_foreground|selection_background|cursor|cursor_text_color|url_color) ;;
+      color*) [[ "$k" =~ ^color([0-9]|[1-9][0-9])$ ]] || continue ;;
+      *) continue ;;
+    esac
+    v="${line#"$k"}"
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%%[[:space:]]*}"
+    [[ -n "$v" ]] || continue
+    printf '%s=%s\n' "$k" "$v"
+  done < "${1:-/dev/stdin}"
 }
 
 take_snapshot() {
+  ensure_tmp
   local s out
   while IFS= read -r s; do
     [[ -n "$s" ]] || continue
@@ -175,18 +209,14 @@ do_preview() {
   local ver="${KITTY_PICKER_VER:-$(kitty --version 2>/dev/null)}"
   ver="${ver% created*}"
 
-  local bg fg
-  {
-    read -r bg
-    read -r fg
-  } < <(awk '
-      $0 ~ re {
-        k=$1; sub(/[ \t]+/, "", k)
-        if (k=="background") b=$2
-        else if (k=="foreground") g=$2
-      }
-      END { print b; print g }
-    ' re="$KEY_RE" "$f")
+  local bg="" fg="" line k v
+  while IFS= read -r line; do
+    k="${line%%[[:space:]]*}"
+    case "$k" in
+      background) bg="${line#background}"; bg="${bg#"${bg%%[![:space:]]*}"}"; bg="${bg%%[[:space:]]*}" ;;
+      foreground) fg="${line#foreground}"; fg="${fg#"${fg%%[![:space:]]*}"}"; fg="${fg%%[[:space:]]*}" ;;
+    esac
+  done < "$f"
 
   echo
   printf '  \033[1m%s\033[0m\n' "$name"
@@ -222,6 +252,7 @@ theme_count() {
 }
 
 fetch_collection() {
+  ensure_tmp
   local url="$1" label="$2" t="$TMP/coll.$$"
   command -v tar >/dev/null 2>&1 || { warn "sin tar, no puedo bajar $label"; return 1; }
   local dl
@@ -280,7 +311,7 @@ mark_display() {
       fi
     done < "$src" > "$dst"
   else
-    sed 's/^/  /' "$src" > "$dst"
+    while IFS= read -r line; do printf '  %s\n' "$line"; done < "$src" > "$dst"
   fi
 }
 
@@ -288,7 +319,7 @@ detect_active() {
   [[ -f "$STORED" ]] || return 0
   local crc sz hit
   read -r crc sz _ < <(cksum "$STORED" 2>/dev/null) || return 0
-  hit="$(cksum "$THEMES_DIR"/*.conf 2>/dev/null         | awk -v c="$crc" -v s="$sz" '$1==c && $2==s {print $3; exit}')" || return 0
+  hit="$(cksum "$THEMES_DIR"/*.conf 2>/dev/null | awk -v c="$crc" -v s="$sz" '$1==c && $2==s {print substr($0, index($0,$3)); exit}')" || return 0
   [[ -n "$hit" ]] || return 0
   local n="${hit##*/}"
   printf '%s\n' "${n%.conf}"
@@ -350,6 +381,8 @@ do_install() {
   printf '%s temas disponibles en %s\n' "$(theme_count)" "$THEMES_DIR"
 
   local kc_conf="${HOME}/.config/kitty/kitty.conf"
+  # si kitty.conf es un symlink (stow, dotfiles), escribir el destino y no el link
+  [[ -L "$kc_conf" ]] && kc_conf="$(readlink -f -- "$kc_conf")"
   if [[ -f "$kc_conf" ]] && grep -Eq '^[[:space:]]*allow_remote_control[[:space:]]+yes([[:space:]]|$)' "$kc_conf"; then
     if sed 's/^[[:space:]]*allow_remote_control[[:space:]][[:space:]]*yes/allow_remote_control socket-only/' "$kc_conf" > "$kc_conf.tmp" \
       && mv -f "$kc_conf.tmp" "$kc_conf"; then
@@ -395,6 +428,7 @@ do_refresh() {
 
 main() {
   check_deps
+  ensure_tmp
   ensure_themes
 
   take_snapshot || die "sin IPC de kitty (¿hay una ventana abierta con allow_remote_control?)"
@@ -415,8 +449,10 @@ main() {
   local args
   local self_quoted
   self_quoted="$(printf '%q ' "$0")"
-  export KITTY_PICKER_HOST="${USER:-$(id -un)}@$(hostname -s 2>/dev/null || echo localhost)"
-  export KITTY_PICKER_VER="$(kitty --version 2>/dev/null)"
+  KITTY_PICKER_HOST="${USER:-$(id -un)}@$(hostname -s 2>/dev/null || echo localhost)"
+  export KITTY_PICKER_HOST
+  KITTY_PICKER_VER="$(kitty --version 2>/dev/null)"
+  export KITTY_PICKER_VER
   args=(--height=100% --reverse --ansi
         --header='Enter: aplicar y guardar   Esc: cancelar y restaurar    ★ = tema activo'
         --color='hl:#f38ba8,fg+:#11111b,bg+:#f9e2af,hl+:#11111b,info:#89b4fa,marker:#a6e3a1,prompt:#89b4fa,spinner:#89b4fa,pointer:#f38ba8,header:#89b4fa,label:#89b4fa'
@@ -437,7 +473,7 @@ main() {
   if [[ "$status" -eq 0 && -n "$choice" ]]; then
     choice="$(unmark "$choice")"
     cp -f "$(resolve_theme "$choice")" "$STORED" \
-      || die "no pude guardar el tema en $STORED"
+      || { restore_original; die "no pude guardar el tema en $STORED"; }
     chmod 600 "$STORED"
     apply_configured
     printf 'tema aplicado y guardado: %s\n' "$choice"
