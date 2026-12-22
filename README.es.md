@@ -1,86 +1,88 @@
 # kitty-theme-picker
 
 <p align="center">
-  <img src="kitty-theme-picker.png" alt="kitty-theme-picker en accion" width="800">
+  <img src="kitty-theme-picker.png" alt="kitty-theme-picker en acción" width="800">
 </p>
 
 [English](README.md) | Español
 
-Selector interactivo de temas para el emulador de terminal Kitty con vista previa en vivo.
+Selector interactivo de temas para Kitty, con vista previa en vivo.
 
-## Descripcion
+## Qué hace
 
-`kitty-theme-picker` es un script en Bash que presenta un selector basado en `fzf` con todos los esquemas de colores disponibles localmente para Kitty. Mientras se navega por la lista, cada tema se aplica en tiempo real sobre la instancia activa del terminal mediante el protocolo de control remoto de Kitty, sin abrir ventanas auxiliares ni procesos residentes. Al confirmar, el tema elegido queda persistido; al cancelar, los colores previos se restauran con precision.
+Es un solo script en Bash. Toma los esquemas de color que ya tenés en disco, los pone en una lista de `fzf` y le aplica el que esté bajo el cursor a la terminal desde la que lo lanzaste, a través del protocolo de control remoto de Kitty. Movés el cursor y la ventana se repinta. Sin ventanas auxiliares, sin un demonio dando vueltas.
 
-El script esta pensado para ser autocontenido y portable: verifica sus dependencias al arrancar, completa el catalogo de temas automaticamente si es necesario y no requiere conexion durante el uso normal.
+Si apretás Enter, la elección se escribe en `current-theme.conf`. Si apretás Esc, los colores que tenías antes vuelven.
 
-## Caracteristicas
+También se ocupa de lo suyo: chequea las dependencias al arrancar, baja las colecciones de temas cuando el catálogo local está flaco, y durante el uso normal no necesita red.
 
-- Vista previa en vivo: los colores se aplican instantaneamente al terminal activo en cada movimiento del cursor.
-- Posicion inicial sobre el tema ya activo, detectado por checksum de contenido y no por nombre de archivo.
-- Bootstrap automatico del catalogo: si hay menos de 400 temas locales, descarga las colecciones `dexpota/kitty-themes` y la oficial `kovidgoyal/kitty-themes`; los archivos existentes nunca se sobrescriben.
-- Verificacion de dependencias al arranque con mensajes de error explicitos: `bash >= 4`, `fzf` (0.28 o superior recomendado), `kitty`, `awk`, `sort` y `cksum`.
-- Al confirmar, ademas de las ventanas abiertas se actualizan los colores *configured* de Kitty, que son los que heredan las ventanas y pestanas nuevas: el tema elegido queda activo sin recargar la config.
-- Cancelacion segura: toma una instantanea IPC antes de iniciar y la restituye ante `Esc` o `Ctrl-C`.
-- Rutas calientes optimizadas: construccion de lista sin forks, deteccion del tema activo en una sola pasada de checksum, socket de IPC cacheado y snapshot limitado a las claves que el selector modifica.
+## Características
+
+- Vista previa en vivo: cada movimiento del cursor repinta la terminal activa.
+- Arranca con el cursor sobre el tema que estás usando ahora mismo, detectado por checksum del contenido y no por nombre de archivo.
+- Bootstrap del catálogo: con menos de 400 temas locales se baja `dexpota/kitty-themes` y el oficial `kovidgoyal/kitty-themes`. Los archivos que ya tenés nunca se sobrescriben.
+- Chequeo de dependencias al arranque, con errores que dicen qué binario falta: `bash >= 4`, `fzf` (0.28 o superior recomendado), `kitty`, `awk`, `sort`, `cksum`.
+- Al confirmar también actualiza los colores *configured* de Kitty, los que heredan las ventanas y pestañas nuevas: el tema ya está puesto cuando abrís la siguiente.
+- Cancelar es seguro: toma una instantánea de los colores por IPC antes de empezar y los devuelve con `Esc` o `Ctrl-C`.
+- Caminos calientes sin forks: la lista se arma de una pasada, el tema activo se detecta con un solo `cksum` sobre el catálogo, el socket de IPC queda cacheado y la instantánea solo cubre las claves que el selector puede tocar.
 
 ## Requisitos
 
-- Kitty con `allow_remote_control socket-only` y `listen_on unix:$XDG_RUNTIME_DIR/kitty-theme-sync` en `kitty.conf`. El socket se busca primero en el runtime dir del usuario y despues en `/tmp`, asi que la config vieja (`unix:/tmp/kitty-theme-sync`) sigue funcionando sin tocar nada.
-- `fzf` (0.28+ para posicion inicial), `awk`, `sort`, `cksum`.
-- `curl` o `wget` unicamente para la descarga automatica del catalogo.
+- Kitty con `allow_remote_control socket-only` y `listen_on unix:$XDG_RUNTIME_DIR/kitty-theme-sync` en `kitty.conf`. El socket se busca primero en el runtime dir del usuario y después en `/tmp`, así que el viejo `unix:/tmp/kitty-theme-sync` sigue andando sin tocar nada.
+- `fzf` (0.28+ para la posición inicial del cursor), `awk`, `sort`, `cksum`.
+- `curl` o `wget`, solo para la descarga automática del catálogo.
 
-## Instalacion rapida
+## Instalación rápida
 
-Una sola linea para descargar e instalar el script, el catalogo de temas y validar el entorno:
+Una línea que baja el script, lo instala, completa el catálogo y te dice qué falta:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kastormdz/kitty-theme-picker/main/kitty-theme-picker.sh | bash
 ```
 
-El script detecta automaticamente que se ejecuta por `stdin`, se descarga desde GitHub a `~/.local/bin/kitty-theme-picker.sh`, completa el catalogo de temas si hace falta y reporta el estado de las dependencias y de la configuracion de IPC de Kitty.
+Ejecutado así, el script se da cuenta de que viene por `stdin`, se baja a sí mismo desde GitHub a `~/.local/bin/kitty-theme-picker.sh`, completa el catálogo si hace falta e informa el estado de las dependencias y de la configuración de IPC de Kitty.
 
-## Instalacion desde el repositorio
-
-Clonar el repositorio y ejecutar el instalador incluido:
+## Instalación desde el repositorio
 
 ```bash
 ./kitty-theme-picker.sh install
 ```
 
-El comando `install` realiza lo siguiente:
+`install` hace cinco cosas:
 
-- Copia el script a `~/.local/bin` con permisos de ejecucion. Si ya existe un enlace simbolico apuntando a este repositorio, lo respeta en lugar de reemplazarlo.
-- Verifica que `~/.local/bin` figure en el `PATH` y advierte si no es asi.
-- Comprueba las dependencias (`fzf`, `kitty`, `awk`, `sort`, `cksum`, `tar`, `curl` o `wget`) y reporta las faltantes.
-- Completa el catalogo de temas si esta por debajo del umbral, igual que en el arranque normal.
-- Valida que `kitty.conf` contenga las dos lineas de IPC necesarias para el preview en vivo y el `include current-theme.conf` que hace que el tema guardado sobreviva al reinicio de Kitty, e indica como agregarlos si faltan.
+- Copia el script a `~/.local/bin` con el bit de ejecución. Si ya hay un symlink apuntando a este repo, lo deja como está.
+- Se fija si `~/.local/bin` está en tu `PATH` y avisa si no.
+- Busca las dependencias (`fzf`, `kitty`, `awk`, `sort`, `cksum`, `tar`, `curl` o `wget`) y nombra las que no encuentra.
+- Completa el catálogo de temas si está por debajo del umbral, igual que en un arranque normal.
+- Revisa que `kitty.conf` tenga las dos líneas de IPC que pide la vista previa y el `include current-theme.conf` que hace que el tema guardado sobreviva a un reinicio, y te dice qué agregar si falta alguna.
 
-Es idempotente: puede ejecutarse cuantas veces se desee sin efectos secundarios.
+Es idempotente. Podés correrlo las veces que quieras; la segunda no cambia nada.
 
-Alternativamente, la instalacion manual sigue siendo valida:
+La instalación manual sigue valiendo:
 
 ```bash
 mkdir -p ~/.local/bin
 ln -sf "$(pwd)/kitty-theme-picker.sh" ~/.local/bin/kitty-theme-picker.sh
 ```
 
-Asegurarse de que `~/.local/bin` este en el `PATH`.
+Asegurate de que `~/.local/bin` esté en tu `PATH`.
 
-## Actualizacion del catalogo
+## Actualizar el catálogo
 
 ```bash
 kitty-theme-picker.sh refresh
 ```
 
-Re-descarga ambas colecciones y suma unicamente los temas nuevos publicados upstream; los archivos existentes, incluidos los personalizados, nunca se sobrescriben. No requiere una instancia de Kitty abierta ni conexion IPC.
+Vuelve a bajar las dos colecciones y suma solo los temas nuevos de upstream. Los archivos que ya tenés, incluidos los tuyos, nunca se sobrescriben. No necesita una instancia de Kitty abierta.
 
 ## Uso
 
-Ejecutar `kitty-theme-picker` dentro de cualquier ventana de Kitty. Navegar con las flechas para previsualizar temas en vivo. `Enter` aplica y guarda la seleccion en `current-theme.conf`; `Esc` restaura los colores anteriores sin guardar cambios.
+Ejecutá `kitty-theme-picker` dentro de cualquier ventana de Kitty. Recorré la lista con las flechas para ver cada tema aplicado en vivo. `Enter` lo aplica y guarda la elección en `current-theme.conf`; `Esc` devuelve los colores anteriores sin guardar nada.
 
-## Notas tecnicas
+## Notas técnicas
 
-El selector escribe unicamente en `current-theme.conf` dentro del directorio de configuracion de Kitty. Herramientas externas que regeneren ese archivo pueden pisar la seleccion almacenada. La aplicacion en vivo usa `kitty @ set-colors` sobre el socket de la ventana actual (`$KITTY_LISTEN_ON`); solo si no esta disponible se usa el socket mas reciente como fallback.
+El selector escribe en un solo archivo: `current-theme.conf`, en el directorio de configuración de Kitty. Cualquier otra cosa que regenere ese archivo te pisa la elección guardada.
 
-El socket de control remoto se busca primero en `$XDG_RUNTIME_DIR` y despues en `/tmp`. Con `allow_remote_control socket-only` cualquier proceso que pueda conectarse a ese socket controla Kitty sin mas, y `/tmp` es un directorio compartido: ahi la unica proteccion es el `umask` con el que Kitty crea el socket (con `umask 0022` queda `srwxr-xr-x`, sin permiso de escritura para terceros; con `umask 0002` quedaria `srwxrwxr-x` y los usuarios del mismo grupo podrian conectarse). El runtime dir del usuario (`/run/user/<uid>`, modo `0700`) elimina esa dependencia del umask.
+La aplicación en vivo va por `kitty @ set-colors` sobre el socket de la ventana en la que estás (`$KITTY_LISTEN_ON`). Solo si ese no está disponible cae al socket más reciente.
+
+El socket de control remoto se busca primero en `$XDG_RUNTIME_DIR` y después en `/tmp`. Con `allow_remote_control socket-only`, cualquier cosa que pueda conectarse a ese socket controla Kitty, así que importa dónde vive. `/tmp` es un directorio compartido y ahí la única protección es el umask con el que Kitty lo crea: `umask 0022` te deja `srwxr-xr-x`, sin permiso de escritura para nadie más, mientras que `umask 0002` daría `srwxrwxr-x` y cualquiera de tu grupo podría conectarse. El runtime dir del usuario (`/run/user/<uid>`, modo `0700`) saca el umask de la ecuación.
